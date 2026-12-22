@@ -1,0 +1,14 @@
+{
+  "name": "devsecops-student-app",
+  "version": "1.0.0",
+  "description": "Application for DevSecOps training",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
+

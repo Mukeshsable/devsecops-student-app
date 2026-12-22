@@ -1,0 +1,137 @@
+name: DevSecOps CI-CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/devsecops-student-app
+
+jobs:
+
+  # JOB 1: TEST, SONARQUBE, BUILD, TRIVY AND PUSH
+  build_scan_push:
+    name: Test, Scan and Push Image
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # 1. Checkout source code
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. Setup Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # 3. Install dependencies
+      - name: Install Dependencies
+        run: npm ci
+
+      # 4. Run automated tests
+      - name: Run Tests
+        run: npm test
+
+      # 5. Cache SonarQube packages
+      - name: Cache SonarQube Packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-sonar
+          restore-keys: |
+            ${{ runner.os }}-sonar
+
+      # 6. SonarQube analysis
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
+      # 7. Build Docker image
+      - name: Build Docker Image
+        run: |
+          docker build \
+            -t $IMAGE_NAME:${{ github.sha }} \
+            .
+
+      # 8. Trivy security scan
+      - name: Trivy Security Scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+      # 9. Login to Docker Hub
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 10. Push approved image
+      - name: Push Docker Image
+        run: |
+          docker push $IMAGE_NAME:${{ github.sha }}
+
+
+  # JOB 2: DEPLOY TO AWS EC2
+  deploy:
+    name: Deploy to AWS EC2
+
+    needs: build_scan_push
+
+    runs-on: [self-hosted, linux, x64, ec2-deploy]
+
+    steps:
+
+      # 11. Pull approved Docker image
+      - name: Pull Docker Image
+        run: |
+          docker pull $IMAGE_NAME:${{ github.sha }}
+
+      # 12. Deploy application
+      - name: Deploy Application
+        run: |
+          docker rm -f devsecops-app || true
+
+          docker run -d \
+            --name devsecops-app \
+            --restart unless-stopped \
+            -p 80:3000 \
+            $IMAGE_NAME:${{ github.sha }}
+
+      # 13. Verify deployment
+      - name: Verify Application
+        run: |
+          for attempt in {1..12}; do
+            if curl --fail --silent http://localhost/health; then
+              echo "Application is healthy!"
+              exit 0
+            fi
+
+            echo "Waiting for application..."
+            sleep 5
+          done
+
+          echo "Application health check failed!"
+          docker logs devsecops-app
+          exit 1
+
+
